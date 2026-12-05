@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.gradle/
+build/
+*/build/
+build_BTW/
+custom_mappings/
+run/
+*/run/
+release-jars/
+*.log
+.idea/
+*.iml

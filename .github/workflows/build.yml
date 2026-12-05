@@ -1,0 +1,81 @@
+name: Build BTW Map Mods (Server & Client)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build btw-map-server & btw-map-client
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Setup Gradle 8.6 (fallback if gradlew jar is not committed)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.6'
+
+      - name: Ensure Gradle wrapper is executable
+        run: |
+          if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.6
+          fi
+          chmod +x ./gradlew
+
+      - name: Prepare BTW CE 3.1.1 development jar
+        run: ./gradlew --no-daemon prepareBtwDev
+
+      - name: Build btw-map-server and btw-map-client
+        run: ./gradlew --no-daemon :btw-map-server:build :btw-map-client:build
+
+      - name: Collect remapped production JARs
+        run: |
+          mkdir -p release-jars/server release-jars/client
+          find btw-map-server/build/libs -maxdepth 1 -type f -name 'btw-map-server-*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar' -exec cp {} release-jars/server/ \;
+          find btw-map-client/build/libs -maxdepth 1 -type f -name 'btw-map-client-*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar' -exec cp {} release-jars/client/ \;
+          echo "=== Server JAR ==="
+          ls -lh release-jars/server/
+          echo "=== Client JAR ==="
+          ls -lh release-jars/client/
+          test "$(ls -1 release-jars/server/*.jar | wc -l)" -eq 1
+          test "$(ls -1 release-jars/client/*.jar | wc -l)" -eq 1
+
+      - name: Upload btw-map-server Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: btw-map-server
+          path: release-jars/server/*.jar
+          if-no-files-found: error
+
+      - name: Upload btw-map-client Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: btw-map-client
+          path: release-jars/client/*.jar
+          if-no-files-found: error
+
+      - name: Create GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-jars/server/*.jar
+            release-jars/client/*.jar

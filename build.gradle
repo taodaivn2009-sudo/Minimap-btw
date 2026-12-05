@@ -1,0 +1,334 @@
+import net.fabricmc.loom.api.processor.MinecraftJarProcessor
+import net.fabricmc.loom.api.processor.ProcessorContext
+import net.fabricmc.loom.api.processor.SpecContext
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+plugins {
+    id 'base'
+    id 'fabric-loom' version '1.4-SNAPSHOT' apply false
+}
+
+group = project.maven_group
+version = project.mod_version
+
+repositories {
+    maven {
+        name = 'Fabric'
+        url = 'https://maven.fabricmc.net/'
+    }
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+    }
+    maven {
+        name = 'BTW-Community'
+        url = 'https://btw-community.github.io/btw-mvn/'
+    }
+    mavenCentral()
+}
+
+tasks.register('copyBtwJar', Copy) {
+    def depInter = dependencies.create("maven.modrinth:btwce:${project.btw_version}:intermediary")
+    def depDoc = dependencies.create("maven.modrinth:btwce:${project.btw_version}:javadoc")
+    def depMappings = dependencies.create("btw.community:mappings:${project.mappings_version}")
+    def config = configurations.detachedConfiguration(depInter, depDoc, depMappings)
+    config.transitive = false
+    from config
+    into file("build_BTW/tmp/BTW_dev")
+    rename { String fileName ->
+        if (fileName.contains("javadoc")) {
+            return "BTW-CE-Intermediary-javadoc.jar"
+        }
+        if (fileName.contains("mappings")) {
+            return "BTW-CE-mappings.jar"
+        }
+        return "BTW-CE-Intermediary.jar"
+    }
+}
+
+tasks.register('prepareBtwDev') {
+    description = 'Downloads BTW CE 3.1.1 intermediary jar, remaps it to BTW named mappings, and merges it with Minecraft 1.6.4 into build_BTW/BTW_dev/BTW_dev.zip.'
+    dependsOn 'copyBtwJar', ':btw-map-server:downloadAssets'
+
+    doLast {
+        def gradleUserHome = gradle.gradleUserHomeDir
+        def loomCache = new File(gradleUserHome, "caches/fabric-loom")
+        def mcVersionDir = new File(loomCache, project.minecraft_version)
+        def mcMergedJar = new File(mcVersionDir, "minecraft-merged.jar")
+        def mcIntermediaryJar = new File(mcVersionDir, "minecraft-merged-intermediary.jar")
+        def intermediaryTiny = new File(mcVersionDir, "intermediary-v2.tiny")
+
+        def mcVersionSafe = project.minecraft_version.replace('.', '_')
+        def mcNamedJar = new File(
+                loomCache,
+                "minecraftMaven/net/minecraft/minecraft-merged/${project.minecraft_version}-btw.community.mappings.${mcVersionSafe}.${project.mappings_version}-v2/" +
+                        "minecraft-merged-${project.minecraft_version}-btw.community.mappings.${mcVersionSafe}.${project.mappings_version}-v2.jar"
+        )
+
+        if (!mcMergedJar.exists() || !mcNamedJar.exists() || !intermediaryTiny.exists()) {
+            throw new GradleException(
+                    "Missing Fabric Loom cached Minecraft jars in ${loomCache.absolutePath}. " +
+                            "Run './gradlew downloadAssets' first."
+            )
+        }
+
+        def tmpDir = file("build_BTW/tmp/BTW_dev")
+        def outDir = file("build_BTW/BTW_dev")
+        def mappingsExtractDir = file("custom_mappings")
+        outDir.mkdirs()
+        mappingsExtractDir.mkdirs()
+
+        def mappingsJar = new File(tmpDir, "BTW-CE-mappings.jar")
+        def btwInterJar = new File(tmpDir, "BTW-CE-Intermediary.jar")
+        def btwJavadocJar = new File(tmpDir, "BTW-CE-Intermediary-javadoc.jar")
+        def btwNamedJar = new File(tmpDir, "BTW-CE-Named.jar")
+
+        def localRemapper = file("libs/tiny-remapper-0.8.6+local-fat.jar")
+        def tinyRemapperJar
+        if (localRemapper.exists()) {
+            tinyRemapperJar = localRemapper
+        } else {
+            def remapperDep = dependencies.create("net.fabricmc:tiny-remapper:0.8.6:fat")
+            def remapperCfg = configurations.detachedConfiguration(remapperDep)
+            remapperCfg.transitive = false
+            tinyRemapperJar = remapperCfg.singleFile
+        }
+
+        // Extract mappings.tiny from BTW-CE-mappings.jar using Gradle's built-in zipTree
+        copy {
+            from zipTree(mappingsJar)
+            into mappingsExtractDir
+        }
+        def mappingsTiny = new File(mappingsExtractDir, "mappings/mappings.tiny")
+        if (!mappingsTiny.exists()) {
+            throw new GradleException("Failed to extract mappings.tiny from ${mappingsJar.absolutePath}")
+        }
+
+        // Remap vanilla merged jar official -> intermediary
+        if (mcIntermediaryJar.exists()) {
+            mcIntermediaryJar.delete()
+        }
+        javaexec {
+            classpath = files(tinyRemapperJar)
+            mainClass = 'net.fabricmc.tinyremapper.Main'
+            args = [
+                    mcMergedJar.absolutePath,
+                    mcIntermediaryJar.absolutePath,
+                    intermediaryTiny.absolutePath,
+                    'official',
+                    'intermediary'
+            ]
+        }
+
+        // Remap BTW CE intermediary -> named
+        if (btwNamedJar.exists()) {
+            btwNamedJar.delete()
+        }
+        javaexec {
+            classpath = files(tinyRemapperJar)
+            mainClass = 'net.fabricmc.tinyremapper.Main'
+            args = [
+                    btwInterJar.absolutePath,
+                    btwNamedJar.absolutePath,
+                    mappingsTiny.absolutePath,
+                    'intermediary',
+                    'named',
+                    mcIntermediaryJar.absolutePath
+            ]
+        }
+
+        // Merge Minecraft named jar + BTW CE named jar into BTW_dev.zip (BTW overrides vanilla classes)
+        def outZipFile = new File(outDir, "BTW_dev.zip")
+        def seenEntries = new HashSet<String>()
+        ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(outZipFile))
+        try {
+            // Write BTW entries first so they override vanilla Minecraft classes
+            ZipFile btwZip = new ZipFile(btwNamedJar)
+            try {
+                def entries = btwZip.entries()
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement()
+                    if (entry.isDirectory()) continue
+                    if (seenEntries.add(entry.name)) {
+                        zos.putNextEntry(new ZipEntry(entry.name))
+                        btwZip.getInputStream(entry).withCloseable { input -> input.transferTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            } finally {
+                btwZip.close()
+            }
+
+            ZipFile mcZip = new ZipFile(mcNamedJar)
+            try {
+                def entries = mcZip.entries()
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement()
+                    if (entry.isDirectory()) continue
+                    if (seenEntries.add(entry.name)) {
+                        zos.putNextEntry(new ZipEntry(entry.name))
+                        mcZip.getInputStream(entry).withCloseable { input -> input.transferTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            } finally {
+                mcZip.close()
+            }
+        } finally {
+            zos.close()
+        }
+
+        if (btwJavadocJar.exists()) {
+            Files.copy(
+                    btwJavadocJar.toPath(),
+                    new File(outDir, "BTW_dev-javadoc.jar").toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+        delete(tmpDir)
+        logger.lifecycle("Prepared BTW CE ${project.btw_version} dev jar at ${outZipFile.absolutePath} (${seenEntries.size()} entries)")
+    }
+}
+
+subprojects {
+    apply plugin: 'java'
+    apply plugin: 'fabric-loom'
+
+    group = rootProject.group
+    version = rootProject.version
+
+    def lwjglVersion = System.getProperty("os.name").toLowerCase().contains("mac") ? "2.9.1" : "2.9.0"
+
+    repositories {
+        maven {
+            name = 'legacy-fabric'
+            url = 'https://maven.legacyfabric.net'
+        }
+        maven {
+            name = 'Babric'
+            url = 'https://maven.glass-launcher.net/babric'
+        }
+        maven {
+            name = 'Modrinth'
+            url = 'https://api.modrinth.com/maven'
+        }
+        maven {
+            name = 'BTW-Community'
+            url = 'https://btw-community.github.io/btw-mvn/'
+        }
+        mavenCentral()
+    }
+
+    loom {
+        setIntermediaryUrl('https://maven.legacyfabric.net/net/legacyfabric/intermediary/%1$s/intermediary-%1$s-v2.jar')
+        addMinecraftJarProcessor(
+                BTWJarReplacer, "BTWJarReplacer", project.rootDir.toString()
+        )
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    dependencies {
+        minecraft "com.mojang:minecraft:${rootProject.minecraft_version}"
+        mappings "btw.community:mappings:${rootProject.mappings_version}"
+        modImplementation "net.fabricmc:fabric-loader:${rootProject.loader_version}"
+
+        implementation 'org.apache.logging.log4j:log4j-core:2.19.0'
+        implementation 'org.apache.logging.log4j:log4j-api:2.19.0'
+        implementation "org.lwjgl.lwjgl:lwjgl_util:${lwjglVersion}"
+        implementation "org.lwjgl.lwjgl:lwjgl:${lwjglVersion}"
+        implementation "org.lwjgl.lwjgl:lwjgl-platform:${lwjglVersion}"
+        implementation 'com.google.guava:guava:14.0.1'
+        implementation 'com.google.code.gson:gson:2.2.2'
+        implementation 'com.typesafe:config:1.4.5'
+    }
+
+    configurations.all {
+        resolutionStrategy {
+            dependencySubstitution {
+                substitute module('org.lwjgl.lwjgl:lwjgl_util:2.9.1-nightly-20130708-debug3') with {
+                    module("org.lwjgl.lwjgl:lwjgl_util:${lwjglVersion}")
+                }
+                substitute module('org.lwjgl.lwjgl:lwjgl:2.9.1-nightly-20130708-debug3') with {
+                    module("org.lwjgl.lwjgl:lwjgl:${lwjglVersion}")
+                }
+            }
+            force "org.lwjgl.lwjgl:lwjgl-platform:${lwjglVersion}"
+        }
+    }
+
+    java {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        withSourcesJar()
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        it.options.encoding = "UTF-8"
+        it.options.release = 17
+    }
+}
+
+class BTWJarReplacer implements MinecraftJarProcessor<Spec> {
+    String name
+    String rootPath
+
+    @javax.inject.Inject
+    BTWJarReplacer(String name, String rootPath) {
+        this.name = name
+        this.rootPath = rootPath
+    }
+
+    @Override
+    Spec buildSpec(SpecContext context) {
+        return new Spec(rootPath)
+    }
+
+    @Override
+    void processJar(Path jar, Spec spec, ProcessorContext context) throws IOException {
+        Path btwDevZip = Paths.get(rootPath, "build_BTW", "BTW_dev", "BTW_dev.zip")
+        if (!Files.exists(btwDevZip)) {
+            System.err.println("BTW_dev.zip not found at " + btwDevZip + ", skipping BTWJarReplacer (run ./gradlew prepareBtwDev first)")
+        } else {
+            System.out.println("BTW_dev.zip found, replacing Minecraft jar with BTW CE 3.1.1 merged jar.")
+            Files.copy(btwDevZip, jar, StandardCopyOption.REPLACE_EXISTING)
+            Path javadocJar = Paths.get(rootPath, "build_BTW", "BTW_dev", "BTW_dev-javadoc.jar")
+            if (Files.exists(javadocJar)) {
+                Files.copy(
+                        javadocJar,
+                        jar.resolveSibling(jar.getFileName().toString().replace(".jar", "-javadoc.jar")),
+                        StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        }
+    }
+
+    @Override
+    String getName() {
+        return name
+    }
+
+    class Spec implements MinecraftJarProcessor.Spec {
+        String rootPath
+
+        Spec(String rootPath) {
+            this.rootPath = rootPath
+        }
+
+        @Override
+        int hashCode() {
+            Path btwDevZip = Paths.get(rootPath, "build_BTW", "BTW_dev", "BTW_dev.zip")
+            if (!Files.exists(btwDevZip)) {
+                return name.hashCode()
+            }
+            return Files.getLastModifiedTime(btwDevZip).hashCode() ^ name.hashCode()
+        }
+    }
+}

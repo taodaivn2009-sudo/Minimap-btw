@@ -1,0 +1,22 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = 'BTW-Gradle'
+            url = 'https://BTW-Community.github.io/BTW-gradle'
+        }
+        maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        maven {
+            name = 'Jitpack'
+            url = 'https://jitpack.io'
+        }
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = 'btw-map'
+
+include 'btw-map-server'
+include 'btw-map-client'

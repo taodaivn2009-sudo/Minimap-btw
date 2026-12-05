@@ -1,0 +1,16 @@
+base {
+    archivesName = 'btw-map-server'
+}
+
+processResources {
+    def expandedInfo = [
+            "version"          : project.version,
+            "btw_version"      : rootProject.btw_version,
+            "minecraft_version": rootProject.minecraft_version,
+            "mod_id"           : "btw-map-server"
+    ]
+    inputs.properties expandedInfo
+    filesMatching("fabric.mod.json") {
+        expand expandedInfo
+    }
+}

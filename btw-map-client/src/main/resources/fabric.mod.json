@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "BTW Map Client",
+  "description": "Standalone square minimap, world map, region storage, and player locator for Minecraft 1.6.4 / BTW CE 3.1.1. Works in Singleplayer and Multiplayer, with automatic opt-in server sync when btw-map-server is present.",
+  "authors": [
+    "BTW Map Contributors"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.btwmap.client.BtwMapClientMod"
+    ]
+  },
+  "mixins": [
+    "btw-map-client.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.14.19",
+    "minecraft": "${minecraft_version}",
+    "btw": ">=${btw_version}"
+  }
+}
