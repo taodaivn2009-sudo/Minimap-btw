@@ -63,7 +63,7 @@ public final class BudgetedChunkScanner {
             scanCursor = 0;
         }
 
-        int budget = config.getScanColumnsPerTick();
+        int budget = config.getSurfaceScanColumnsPerTick();
         int scanned = 0;
         int attempts = 0;
         int maxAttempts = budget * 3;

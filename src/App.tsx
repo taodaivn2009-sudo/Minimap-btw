@@ -9,14 +9,15 @@ export default function App() {
       <div className="max-w-4xl mx-auto space-y-6">
         <header className="border-b border-slate-800 pb-4">
           <p className="text-xs uppercase tracking-widest text-emerald-400 font-semibold">
-            Minecraft 1.6.4 • Legacy Fabric • BTW CE 3.1.1
+            Minecraft 1.6.4 • Legacy Fabric • BTW CE 3.1.1 • ARM Mali-G68 / GL4ES
           </p>
           <h1 className="text-2xl font-bold mt-1">
             BTW Map System — Dual-JAR Gradle Multi-Project
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             Two completely separated mods (<code>btw-map-server</code> &amp;{' '}
-            <code>btw-map-client</code>) with automated GitHub Actions CI/CD.
+            <code>btw-map-client</code>) with Cave Mode, Animal &amp; Player Radar,
+            Mali-G68 GL4ES batching, and automated GitHub Actions CI/CD.
           </p>
         </header>
 
@@ -29,7 +30,7 @@ export default function App() {
               <li>Pure Fabric <code>ModInitializer</code> (no client addon enforcement)</li>
               <li>Zero client/OpenGL imports — Dedicated Server safe</li>
               <li>Opt-in <code>btwmap|hello</code> &amp; dimension-scoped <code>btwmap|pos</code></li>
-              <li>Configurable sync interval in <code>config/btw-map-server.properties</code></li>
+              <li>Players only (never syncs animals or mobs over the network)</li>
             </ul>
           </div>
 
@@ -38,10 +39,10 @@ export default function App() {
               btw-map-client-1.0.0.jar
             </h2>
             <ul className="text-sm text-slate-300 space-y-1 list-disc list-inside">
-              <li>Square GL11/Tessellator Minimap (GL4ES/mobile safe)</li>
-              <li>Budgeted per-tick block scanner + BTW custom block color fallback</li>
-              <li>512×512 GZIP region persistence + strict LRU VRAM texture cache</li>
-              <li>Interactive World Map (pan/zoom) + Options → Controls keybinds (N/P/M)</li>
+              <li>Mali-G68 <code>glTexSubImage2D</code> + reusable direct ByteBuffer</li>
+              <li>Single-draw-call Tessellator dot batching + cached entity radar</li>
+              <li>Cave Mode (<code>AUTO/ON/OFF</code>) with anti-flicker ceiling &amp; depth shading</li>
+              <li>512×512 disk regions + LRU VRAM cleanup on close + 5 Controls keybinds</li>
             </ul>
           </div>
         </section>
@@ -53,7 +54,7 @@ export default function App() {
 ./gradlew build`}
           </pre>
           <p className="text-xs text-slate-400">
-            See <code>README.md</code> and <code>.github/workflows/build.yml</code> for full instructions.
+            See <code>README.md</code> and <code>.github/workflows/build.yml</code> for full documentation.
           </p>
         </section>
       </div>

@@ -165,7 +165,7 @@ public final class BlockColorResolver {
         return scaleRgb(0xFF000000 | base, depthDarken) & 0x00FFFFFF;
     }
 
-    private static int resolveBlockRgb(int blockId, int meta, BiomeGenBase biome) {
+    public static int resolveBlockRgb(int blockId, int meta, BiomeGenBase biome) {
         Block block = (blockId >= 0 && blockId < Block.blocksList.length) ? Block.blocksList[blockId] : null;
         if (block == null) {
             return UNEXPLORED_FALLBACK_RGB;
@@ -303,7 +303,7 @@ public final class BlockColorResolver {
         return (r << 16) | (g << 8) | b;
     }
 
-    private static int scaleRgb(int argb, float factor) {
+    public static int scaleRgb(int argb, float factor) {
         int a = (argb >>> 24) & 0xFF;
         int r = clampByte(Math.round(((argb >> 16) & 0xFF) * factor));
         int g = clampByte(Math.round(((argb >> 8) & 0xFF) * factor));

@@ -7,6 +7,8 @@ import com.btwmap.client.network.ClientProtocolConstants;
 import com.btwmap.client.render.MinimapRenderer;
 import com.btwmap.client.render.WorldMapScreen;
 import com.btwmap.client.scanner.BudgetedChunkScanner;
+import com.btwmap.client.scanner.CaveMapScanner;
+import com.btwmap.client.scanner.EntityRadarCache;
 import com.btwmap.client.storage.RegionStorageManager;
 import com.btwmap.client.storage.RegionTextureCache;
 import net.fabricmc.api.ClientModInitializer;
@@ -17,9 +19,11 @@ import net.minecraft.src.WorldClient;
 import java.nio.file.Path;
 
 /**
- * Client-only entrypoint for btw-map-client.
- * Works standalone in Singleplayer and Multiplayer, automatically upgrading to
- * whole-world player dots whenever btw-map-server is installed on the server.
+ * Client-only entrypoint for btw-map-client (Minecraft 1.6.4 / BTW CE 3.1.1).
+ * Fully optimized for ARM Mali-G68 / OpenGL ES (GL4ES):
+ * - Power-of-two textures with one-time glTexImage2D + tick-throttled glTexSubImage2D
+ * - Zero per-frame buffer allocations, zero glPushAttrib/glPopAttrib, single-call dot batching
+ * - Real-time Cave Mode (AUTO/ON/OFF) isolated from disk-persisted World Map surface regions
  */
 public final class BtwMapClientMod implements ClientModInitializer {
     public static final String MOD_ID = "btw-map-client";
@@ -27,6 +31,8 @@ public final class BtwMapClientMod implements ClientModInitializer {
     private static ClientMapConfig config;
     private static ClientNetworkManager networkManager;
     private static BudgetedChunkScanner chunkScanner;
+    private static CaveMapScanner caveMapScanner;
+    private static EntityRadarCache entityRadarCache;
     private static RegionStorageManager storageManager;
     private static RegionTextureCache textureCache;
     private static MinimapRenderer minimapRenderer;
@@ -37,6 +43,8 @@ public final class BtwMapClientMod implements ClientModInitializer {
         config = ClientMapConfig.loadOrCreate(configPath);
         networkManager = new ClientNetworkManager();
         chunkScanner = new BudgetedChunkScanner(config);
+        caveMapScanner = new CaveMapScanner(config);
+        entityRadarCache = new EntityRadarCache(config);
         storageManager = new RegionStorageManager(config);
         textureCache = new RegionTextureCache(config);
         minimapRenderer = new MinimapRenderer(config);
@@ -50,6 +58,7 @@ public final class BtwMapClientMod implements ClientModInitializer {
                         storageManager,
                         textureCache,
                         networkManager,
+                        entityRadarCache,
                         mc.thePlayer.posX,
                         mc.thePlayer.posZ
                 ));
@@ -65,7 +74,9 @@ public final class BtwMapClientMod implements ClientModInitializer {
         System.out.println("[BTW-Map-Client] Initialized (protocol v"
                 + ClientProtocolConstants.PROTOCOL_VERSION
                 + ", minimap=" + config.isMinimapEnabled()
-                + ", players=" + config.isShowPlayerDots() + ")");
+                + ", players=" + config.isShowPlayerDots()
+                + ", animals=" + config.isShowAnimalDots()
+                + ", caveMode=" + config.getCaveMode() + ")");
     }
 
     public static ClientMapConfig getConfig() {
@@ -81,27 +92,44 @@ public final class BtwMapClientMod implements ClientModInitializer {
             return;
         }
         MapKeyBindings.onClientTick(mc);
+        if (minimapRenderer != null) {
+            minimapRenderer.onClientTick();
+        }
         if (mc.theWorld != null && mc.thePlayer != null) {
             boolean contextSwitched = storageManager.ensureContext(mc);
             if (contextSwitched) {
                 textureCache.clearAndUnloadAll();
                 chunkScanner.reset();
+                caveMapScanner.reset();
+                entityRadarCache.clear();
+                minimapRenderer.markDirty();
             }
             networkManager.onClientTick(mc);
+            entityRadarCache.tick(mc, networkManager);
             chunkScanner.tick(mc, storageManager);
+            caveMapScanner.tick(mc);
             storageManager.tickAutosave();
         }
     }
 
     public static void onRenderHud(Minecraft mc) {
         if (minimapRenderer != null && storageManager != null) {
-            minimapRenderer.renderHud(mc, storageManager, networkManager);
+            boolean caveActive = caveMapScanner != null && caveMapScanner.isCaveActive();
+            int[] cavePixels = caveActive ? caveMapScanner.getPixels() : null;
+            long caveRevision = caveActive ? caveMapScanner.getRevision() : 0L;
+            minimapRenderer.renderHud(mc, storageManager, cavePixels, caveRevision, caveActive, entityRadarCache);
         }
     }
 
     public static void onWorldChanged(Minecraft mc, WorldClient newWorld) {
         if (chunkScanner != null) {
             chunkScanner.reset();
+        }
+        if (caveMapScanner != null) {
+            caveMapScanner.reset();
+        }
+        if (entityRadarCache != null) {
+            entityRadarCache.clear();
         }
         if (storageManager != null) {
             storageManager.flushAndClear();

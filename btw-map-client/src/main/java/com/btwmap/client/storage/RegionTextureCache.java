@@ -1,22 +1,24 @@
 package com.btwmap.client.storage;
 
 import com.btwmap.client.config.ClientMapConfig;
-import net.minecraft.src.DynamicTexture;
+import com.btwmap.client.render.MapGlTexture;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Strict LRU cache for 512x512 region DynamicTextures in GPU VRAM.
- * Automatically calls DynamicTexture.unloadGLTexture() on eviction or clear to prevent VRAM leaks.
+ * Strict LRU cache for 512x512 region GPU textures (Mali-G68 / GL4ES optimized).
+ * - Uses MapGlTexture (glTexImage2D once, glTexSubImage2D on dirty revision, GL_NEAREST, reusable ByteBuffer)
+ * - Caps active VRAM tiles strictly to config.regionTextureCacheCapacity (default 20, range 8-32)
+ * - Immediately calls glDeleteTextures via dispose() on LRU eviction or when WorldMapScreen closes
  */
 public final class RegionTextureCache {
     private static final class CachedRegionTexture {
-        final DynamicTexture texture;
+        final MapGlTexture texture;
         long uploadedRevision;
 
-        CachedRegionTexture(DynamicTexture texture, long uploadedRevision) {
+        CachedRegionTexture(MapGlTexture texture, long uploadedRevision) {
             this.texture = texture;
             this.uploadedRevision = uploadedRevision;
         }
@@ -31,8 +33,8 @@ public final class RegionTextureCache {
     }
 
     /**
-     * Returns a GL texture ID for the given RegionData, uploading pixels only if newly cached
-     * or if the region's revision changed since the last upload.
+     * Returns a GL texture ID for the given RegionData, uploading pixels only on initial load
+     * or when RegionData.getRevision() changed (using glTexSubImage2D).
      * MUST be called on the OpenGL render thread.
      */
     public int getOrUploadGlTexture(RegionData region) {
@@ -43,12 +45,12 @@ public final class RegionTextureCache {
         CachedRegionTexture entry = lruCache.get(key);
         if (entry == null) {
             evictIfNeeded();
-            DynamicTexture dynTex = new DynamicTexture(RegionData.REGION_SIZE, RegionData.REGION_SIZE);
-            copyAndUpload(dynTex, region.getArgbPixels());
-            entry = new CachedRegionTexture(dynTex, region.getRevision());
+            MapGlTexture glTex = new MapGlTexture(RegionData.REGION_SIZE, RegionData.REGION_SIZE);
+            glTex.uploadArgbPixels(region.getArgbPixels());
+            entry = new CachedRegionTexture(glTex, region.getRevision());
             lruCache.put(key, entry);
         } else if (entry.uploadedRevision != region.getRevision()) {
-            copyAndUpload(entry.texture, region.getArgbPixels());
+            entry.texture.uploadArgbPixels(region.getArgbPixels());
             entry.uploadedRevision = region.getRevision();
         }
         return entry.texture.getGlTextureId();
@@ -63,12 +65,13 @@ public final class RegionTextureCache {
     }
 
     /**
-     * Releases all cached GPU textures cleanly. MUST be called on the OpenGL thread.
+     * Immediately deletes all cached GL textures from VRAM.
+     * Called on world switch, disconnect, AND when closing WorldMapScreen.
      */
     public void clearAndUnloadAll() {
         for (CachedRegionTexture entry : lruCache.values()) {
             if (entry != null && entry.texture != null) {
-                entry.texture.unloadGLTexture();
+                entry.texture.dispose();
             }
         }
         lruCache.clear();
@@ -84,14 +87,8 @@ public final class RegionTextureCache {
             it.remove();
             CachedRegionTexture evicted = eldest.getValue();
             if (evicted != null && evicted.texture != null) {
-                evicted.texture.unloadGLTexture();
+                evicted.texture.dispose();
             }
         }
-    }
-
-    private static void copyAndUpload(DynamicTexture dynTex, int[] sourcePixels) {
-        int[] dest = dynTex.getTextureData();
-        System.arraycopy(sourcePixels, 0, dest, 0, RegionData.PIXEL_COUNT);
-        dynTex.updateDynamicTexture();
     }
 }
